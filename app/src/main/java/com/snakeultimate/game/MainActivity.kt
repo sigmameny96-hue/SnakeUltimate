@@ -129,7 +129,7 @@ private fun SnakeApp(prefs: android.content.SharedPreferences) {
     val cols = 20
     val rows = 28
     val arcade = mode == Mode.ARCADE
-    val skin = skins[selectedSkin.coerceIn(0, skins.lastIndex)]
+    val skin = if (arcade) skins[selectedSkin.coerceIn(0, skins.lastIndex)] else skins[0]
 
     fun makeFood(body: List<Cell>, walls: List<Cell>): Cell {
         repeat(500) {
@@ -360,13 +360,15 @@ private fun SnakeApp(prefs: android.content.SharedPreferences) {
 
                         Spacer(Modifier.height(20.dp))
                         MainButton("ИГРАТЬ", NEON) {
-                            startGame(Mode.CLASSIC)
+                            startGame(mode)
                         }
                         MainButton("ВЫБРАТЬ РЕЖИМ", PURPLE) {
                             screen = Screen.MODES
                         }
-                        MainButton("МАГАЗИН СКИНОВ", GOLD) {
-                            screen = Screen.SHOP
+                        if (mode == Mode.ARCADE) {
+                            MainButton("МАГАЗИН СКИНОВ", GOLD) {
+                                screen = Screen.SHOP
+                            }
                         }
                         MainButton("СТАТИСТИКА", Color(0xFF3478F6)) {
                             screen = Screen.STATS
@@ -411,7 +413,10 @@ private fun SnakeApp(prefs: android.content.SharedPreferences) {
                                     )
                                     Spacer(Modifier.height(8.dp))
                                     Button(
-                                        onClick = { startGame(item) },
+                                        onClick = {
+                                            mode = item
+                                            screen = Screen.MENU
+                                        },
                                         modifier = Modifier.fillMaxWidth(),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = PURPLE
@@ -697,7 +702,7 @@ private fun SnakeApp(prefs: android.content.SharedPreferences) {
                         Canvas(
                             Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(20f / 28f)
+                                .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0xFF0D1424))
                                 .then(
