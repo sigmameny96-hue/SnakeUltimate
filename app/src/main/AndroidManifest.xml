@@ -2,6 +2,7 @@
     <application
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:label="Snake Ultimate"
+        android:icon="@drawable/snake_icon"
         android:allowBackup="true">
         <activity
             android:name=".MainActivity"

@@ -356,7 +356,9 @@ private fun SnakeApp(prefs: android.content.SharedPreferences) {
                             fontSize = 38.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Text("🪙 $coins монет", color = GOLD, fontSize = 17.sp)
+                        if (mode == Mode.ARCADE) {
+                            Text("🪙 $coins монет", color = GOLD, fontSize = 17.sp)
+                        }
 
                         Spacer(Modifier.height(20.dp))
                         MainButton("ИГРАТЬ", NEON) {
