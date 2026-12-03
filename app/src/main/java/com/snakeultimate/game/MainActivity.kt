@@ -7,390 +7,474 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.*
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.*
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.*
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.random.Random
 
-private val Background = Color(0xFF080D18)
-private val Panel = Color(0xFF111C2E)
-private val Green = Color(0xFF35F59B)
-private val Muted = Color(0xFF8A9BB5)
+private val BG = Color(0xFF080B18)
+private val PANEL = Color(0xFF141B30)
+private val NEON = Color(0xFF00F5D4)
+private val PURPLE = Color(0xFF9B5DE5)
+private val RED = Color(0xFFFF3864)
+private val GREEN = Color(0xFF39FF88)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(8, 13, 24)
-        window.navigationBarColor = android.graphics.Color.rgb(8, 13, 24)
-
-        setContent {
-            MaterialTheme {
-                SnakeApp()
-            }
-        }
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        window.statusBarColor = android.graphics.Color.rgb(8, 11, 24)
+        window.navigationBarColor = android.graphics.Color.rgb(8, 11, 24)
+        setContent { SnakeApp(getSharedPreferences("snake", MODE_PRIVATE)) }
     }
 }
 
-enum class Screen {
-    MENU, GAME, MODES, RECORDS, SETTINGS
+private enum class Screen { MENU, MODES, SETTINGS, GAME }
+private enum class Mode(val title: String, val description: String) {
+    CLASSIC("Классический", "Обычная змейка. Не врезайся в стены."),
+    ENDLESS("Бесконечный", "Проходи сквозь края поля."),
+    TIMED("На время", "Набери максимум очков за 60 секунд."),
+    SURVIVAL("Выживание", "Избегай препятствий, которые появляются на поле."),
+    MAZE("Лабиринт", "Собирай еду среди стен лабиринта."),
+    CHALLENGE("Испытания", "Набери 100 очков за 90 секунд.")
 }
-
-enum class Direction {
-    UP, DOWN, LEFT, RIGHT
-}
-
-data class Cell(val x: Int, val y: Int)
+private enum class Direction { UP, DOWN, LEFT, RIGHT }
+private data class Cell(val x: Int, val y: Int)
 
 @Composable
-fun SnakeApp() {
-    val context = LocalContext.current
-    val prefs = remember {
-        context.getSharedPreferences("snake_data", 0)
-    }
-
+private fun SnakeApp(prefs: android.content.SharedPreferences) {
     var screen by remember { mutableStateOf(Screen.MENU) }
-    var mode by remember { mutableStateOf("Классический") }
+    var mode by remember { mutableStateOf(Mode.CLASSIC) }
+    var control by remember { mutableStateOf(prefs.getString("control", "buttons") ?: "buttons") }
+    var speed by remember { mutableFloatStateOf(prefs.getFloat("speed", 1f)) }
     var best by remember { mutableIntStateOf(prefs.getInt("best", 0)) }
-    var sound by remember { mutableStateOf(prefs.getBoolean("sound", true)) }
-    var speed by remember { mutableIntStateOf(150) }
 
-    var snake by remember {
-        mutableStateOf(listOf(Cell(8, 10), Cell(7, 10), Cell(6, 10)))
-    }
-    var food by remember { mutableStateOf(Cell(13, 10)) }
+    val snake = remember { mutableStateListOf(Cell(9, 12), Cell(8, 12), Cell(7, 12)) }
+    val obstacles = remember { mutableStateListOf<Cell>() }
+    var food by remember { mutableStateOf(Cell(14, 12)) }
     var direction by remember { mutableStateOf(Direction.RIGHT) }
-    var nextDirection by remember { mutableStateOf(Direction.RIGHT) }
     var score by remember { mutableIntStateOf(0) }
+    var seconds by remember { mutableIntStateOf(60) }
     var running by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
     var gameOver by remember { mutableStateOf(false) }
+    var won by remember { mutableStateOf(false) }
 
-    fun newFood(body: List<Cell>): Cell {
-        var result: Cell
-        do {
-            result = Cell(Random.nextInt(0, 20), Random.nextInt(0, 20))
-        } while (result in body)
-        return result
+    val cols = 20
+    val rows = 24
+
+    fun makeFood(body: List<Cell>, walls: List<Cell>): Cell {
+        repeat(500) {
+            val c = Cell(Random.nextInt(cols), Random.nextInt(rows))
+            if (c !in body && c !in walls) return c
+        }
+        return Cell(1, 1)
     }
 
-    fun startGame() {
-        snake = listOf(Cell(8, 10), Cell(7, 10), Cell(6, 10))
-        direction = Direction.RIGHT
-        nextDirection = Direction.RIGHT
-        food = Cell(13, 10)
-        score = 0
-        paused = false
-        gameOver = false
-        running = true
-        screen = Screen.GAME
-    }
-
-    fun turn(d: Direction) {
+    fun changeDirection(newDirection: Direction) {
         val opposite = when (direction) {
             Direction.UP -> Direction.DOWN
             Direction.DOWN -> Direction.UP
             Direction.LEFT -> Direction.RIGHT
             Direction.RIGHT -> Direction.LEFT
         }
-        if (d != opposite) nextDirection = d
+        if (newDirection != opposite) direction = newDirection
     }
 
-    LaunchedEffect(running, paused, screen, speed, mode) {
-        while (running && !paused && screen == Screen.GAME) {
-            delay(speed.toLong())
+    fun startGame(selected: Mode = mode) {
+        mode = selected
+        snake.clear()
+        snake.addAll(listOf(Cell(9, 12), Cell(8, 12), Cell(7, 12)))
+        direction = Direction.RIGHT
+        score = 0
+        seconds = if (selected == Mode.CHALLENGE) 90 else 60
+        paused = false
+        gameOver = false
+        won = false
+        obstacles.clear()
 
-            direction = nextDirection
-            val head = snake.first()
+        when (selected) {
+            Mode.SURVIVAL -> {
+                repeat(12) {
+                    val c = Cell(Random.nextInt(cols), Random.nextInt(rows))
+                    if (c !in snake) obstacles.add(c)
+                }
+            }
+            Mode.MAZE -> {
+                for (x in 3..16 step 4) {
+                    for (y in 2..20) {
+                        if (y % 5 != 0 && !(x == 7 && y in 10..13)) {
+                            obstacles.add(Cell(x, y))
+                        }
+                    }
+                }
+            }
+            else -> {}
+        }
+        food = makeFood(snake, obstacles)
+        running = true
+        screen = Screen.GAME
+    }
 
-            val newHead = when (direction) {
-                Direction.UP -> Cell(head.x, head.y - 1)
-                Direction.DOWN -> Cell(head.x, head.y + 1)
-                Direction.LEFT -> Cell(head.x - 1, head.y)
-                Direction.RIGHT -> Cell(head.x + 1, head.y)
+    fun finishGame(victory: Boolean = false) {
+        running = false
+        paused = false
+        gameOver = true
+        won = victory
+        if (score > best) {
+            best = score
+            prefs.edit().putInt("best", best).apply()
+        }
+    }
+
+    // Движение змейки
+    LaunchedEffect(screen, running, paused, speed, mode) {
+        while (screen == Screen.GAME && running && !paused && !gameOver) {
+            val delayMs = (230 - speed * 170).toLong().coerceAtLeast(60L)
+            delay(delayMs)
+
+            var nx = snake.first().x
+            var ny = snake.first().y
+
+            when (direction) {
+                Direction.UP -> ny--
+                Direction.DOWN -> ny++
+                Direction.LEFT -> nx--
+                Direction.RIGHT -> nx++
             }
 
-            val endless = mode == "Бесконечный"
-            val movedHead = if (endless) {
-                Cell((newHead.x + 20) % 20, (newHead.y + 20) % 20)
-            } else newHead
+            if (mode == Mode.ENDLESS) {
+                nx = (nx + cols) % cols
+                ny = (ny + rows) % rows
+            }
 
-            val eating = movedHead == food
-            val collisionBody = if (eating) snake else snake.dropLast(1)
-            val hitWall = !endless &&
-                (newHead.x !in 0..19 || newHead.y !in 0..19)
+            val next = Cell(nx, ny)
+            val hitWall = nx !in 0 until cols || ny !in 0 until rows
+            val hitBody = next in snake.dropLast(1)
+            val hitObstacle = next in obstacles
 
-            if (hitWall || movedHead in collisionBody) {
-                running = false
-                gameOver = true
-                if (score > best) {
-                    best = score
-                    prefs.edit().putInt("best", best).apply()
+            if ((hitWall && mode != Mode.ENDLESS) || hitBody || hitObstacle) {
+                finishGame()
+                break
+            }
+
+            snake.add(0, next)
+
+            if (next == food) {
+                score++
+                food = makeFood(snake, obstacles)
+
+                if (mode == Mode.SURVIVAL && score % 3 == 0) {
+                    repeat(2) {
+                        val c = Cell(Random.nextInt(cols), Random.nextInt(rows))
+                        if (c !in snake && c != food) obstacles.add(c)
+                    }
+                }
+
+                if (mode == Mode.CHALLENGE && score >= 100) {
+                    finishGame(true)
+                    break
                 }
             } else {
-                snake = listOf(movedHead) +
-                    if (eating) snake else snake.dropLast(1)
+                snake.removeAt(snake.lastIndex)
+            }
+        }
+    }
 
-                if (eating) {
-                    score += 10
-                    food = newFood(snake)
+    // Таймер для режимов с ограничением времени
+    LaunchedEffect(screen, running, paused, mode) {
+        if (mode == Mode.TIMED || mode == Mode.CHALLENGE) {
+            while (screen == Screen.GAME && running && !paused && !gameOver && seconds > 0) {
+                delay(1000)
+                seconds--
+                if (seconds <= 0) {
+                    finishGame(mode == Mode.CHALLENGE && score >= 100)
+                    break
                 }
             }
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Background)
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            background = BG,
+            surface = PANEL,
+            primary = NEON,
+            secondary = PURPLE
+        )
     ) {
-        when (screen) {
-            Screen.MENU -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text("SNAKE", color = Green, fontSize = 48.sp,
-                        fontWeight = FontWeight.Black)
-                    Text("ULTIMATE", color = Color.White,
-                        fontSize = 22.sp, fontWeight = FontWeight.Bold)
-
-                    Spacer(Modifier.height(12.dp))
-                    Text("NEON EDITION", color = Muted, letterSpacing = 4.sp)
-
-                    Spacer(Modifier.height(45.dp))
-
-                    Text("РЕКОРД: $best", color = Green, fontSize = 18.sp)
-
-                    Spacer(Modifier.height(25.dp))
-
-                    GameButton("ИГРАТЬ") { startGame() }
-                    GameButton("ВЫБОР РЕЖИМА") { screen = Screen.MODES }
-                    GameButton("РЕКОРДЫ") { screen = Screen.RECORDS }
-                    GameButton("НАСТРОЙКИ") { screen = Screen.SETTINGS }
-
-                    Spacer(Modifier.height(20.dp))
-                    Text("SNAKE ULTIMATE • v1.0",
-                        color = Muted, fontSize = 11.sp)
-                }
-            }
-
-            Screen.MODES -> {
-                Column(
-                    Modifier.fillMaxSize().padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text("ВЫБОР РЕЖИМА", color = Green, fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold)
-
-                    Spacer(Modifier.height(25.dp))
-
-                    listOf("Классический", "Бесконечный",
-                        "На время", "Выживание", "Лабиринт",
-                        "Испытания").forEach {
-                        GameButton(
-                            if (mode == it) "✓  $it" else it
-                        ) { mode = it }
-                    }
-
-                    Spacer(Modifier.height(20.dp))
-                    GameButton("НАЗАД") { screen = Screen.MENU }
-                }
-            }
-
-            Screen.RECORDS -> {
-                Column(
-                    Modifier.fillMaxSize().padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text("РЕКОРДЫ", color = Green, fontSize = 32.sp)
-                    Spacer(Modifier.height(30.dp))
-                    Text("Лучший результат", color = Muted)
-                    Text("$best", color = Green, fontSize = 52.sp,
-                        fontWeight = FontWeight.Bold)
-                    GameButton("НАЗАД") { screen = Screen.MENU }
-                }
-            }
-
-            Screen.SETTINGS -> {
-                Column(
-                    Modifier.fillMaxSize().padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text("НАСТРОЙКИ", color = Green, fontSize = 30.sp)
-                    Spacer(Modifier.height(30.dp))
-
-                    Text("Скорость: ${if (speed == 150) "Обычная" else if (speed == 100) "Быстрая" else "Медленная"}",
-                        color = Color.White)
-                    Row {
-                        GameButton("МЕДЛЕННО") { speed = 220 }
-                        GameButton("НОРМА") { speed = 150 }
-                    }
-                    GameButton("БЫСТРО") { speed = 100 }
-
-                    Spacer(Modifier.height(15.dp))
-                    GameButton("ЗВУК: ${if (sound) "ВКЛ" else "ВЫКЛ"}") {
-                        sound = !sound
-                        prefs.edit().putBoolean("sound", sound).apply()
-                    }
-                    GameButton("НАЗАД") { screen = Screen.MENU }
-                }
-            }
-
-            Screen.GAME -> {
-                Column(
-                    Modifier.fillMaxSize().padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+        Box(
+            Modifier.fillMaxSize().background(BG)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            when (screen) {
+                Screen.MENU -> {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Column {
-                            Text("SCORE", color = Muted, fontSize = 12.sp)
-                            Text("$score", color = Green, fontSize = 28.sp,
-                                fontWeight = FontWeight.Bold)
-                        }
-
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(mode, color = Color.White, fontSize = 13.sp)
-                            Text("BEST: $best", color = Muted)
-                        }
+                        Text("SNAKE", fontSize = 43.sp, fontWeight = FontWeight.Black, color = NEON)
+                        Text("ULTIMATE", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = PURPLE)
+                        Spacer(Modifier.height(24.dp))
+                        Text("ТВОЙ РЕКОРД", color = Color.LightGray, fontSize = 14.sp)
+                        Text("$best", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(30.dp))
+                        MainButton("ИГРАТЬ", NEON) { startGame(Mode.CLASSIC) }
+                        MainButton("ВЫБРАТЬ РЕЖИМ", PURPLE) { screen = Screen.MODES }
+                        MainButton("НАСТРОЙКИ", Color(0xFF3478F6)) { screen = Screen.SETTINGS }
                     }
+                }
 
-                    Spacer(Modifier.height(12.dp))
-
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .pointerInput(Unit) {
-                                var dx = 0f
-                                var dy = 0f
-                                detectDragGestures(
-                                    onDragEnd = {
-                                        if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
-                                            turn(if (dx > 0) Direction.RIGHT else Direction.LEFT)
-                                        } else {
-                                            turn(if (dy > 0) Direction.DOWN else Direction.UP)
-                                        }
-                                        dx = 0f
-                                        dy = 0f
-                                    }
-                                ) { change, drag ->
-                                    change.consume()
-                                    dx += drag.x
-                                    dy += drag.y
+                Screen.MODES -> {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("ВЫБОР РЕЖИМА", color = NEON, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(12.dp))
+                        Mode.entries.forEach { item ->
+                            Card(
+                                Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                                colors = CardDefaults.cardColors(containerColor = PANEL)
+                            ) {
+                                Column(Modifier.padding(13.dp)) {
+                                    Text(item.title, color = NEON, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                    Text(item.description, color = Color.LightGray, fontSize = 13.sp)
+                                    Spacer(Modifier.height(8.dp))
+                                    Button(
+                                        onClick = { startGame(item) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = ButtonDefaults.buttonColors(containerColor = PURPLE)
+                                    ) { Text("Играть") }
                                 }
                             }
-                    ) {
-                        Canvas(
-                            Modifier.fillMaxSize().background(Color(0xFF0D1725))
-                        ) {
-                            val cell = minOf(size.width, size.height) / 20f
-                            val ox = (size.width - cell * 20) / 2
-                            val oy = (size.height - cell * 20) / 2
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        MainButton("НАЗАД", Color.DarkGray) { screen = Screen.MENU }
+                    }
+                }
 
-                            for (i in 0..20) {
-                                drawLine(
-                                    Color(0xFF1A2A3B),
-                                    Offset(ox + i * cell, oy),
-                                    Offset(ox + i * cell, oy + cell * 20),
-                                    1f
+                Screen.SETTINGS -> {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text("НАСТРОЙКИ", color = NEON, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(28.dp))
+                        Text("УПРАВЛЕНИЕ", color = Color.White, fontSize = 18.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    control = "buttons"
+                                    prefs.edit().putString("control", control).apply()
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (control == "buttons") NEON else PANEL,
+                                    contentColor = if (control == "buttons") BG else Color.White
                                 )
-                                drawLine(
-                                    Color(0xFF1A2A3B),
-                                    Offset(ox, oy + i * cell),
-                                    Offset(ox + cell * 20, oy + i * cell),
-                                    1f
+                            ) { Text("Стрелки") }
+                            Button(
+                                onClick = {
+                                    control = "swipe"
+                                    prefs.edit().putString("control", control).apply()
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (control == "swipe") NEON else PANEL,
+                                    contentColor = if (control == "swipe") BG else Color.White
+                                )
+                            ) { Text("Свайпы") }
+                        }
+                        Spacer(Modifier.height(28.dp))
+                        Text("СКОРОСТЬ", color = Color.White, fontSize = 18.sp)
+                        Text(
+                            when {
+                                speed < 0.25f -> "Очень медленно"
+                                speed < 0.5f -> "Медленно"
+                                speed < 0.75f -> "Средне"
+                                speed < 0.9f -> "Быстро"
+                                else -> "Очень быстро"
+                            },
+                            color = NEON,
+                            fontSize = 17.sp
+                        )
+                        Slider(
+                            value = speed,
+                            onValueChange = {
+                                speed = it
+                                prefs.edit().putFloat("speed", it).apply()
+                            },
+                            valueRange = 0f..1f,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Медленно", color = Color.LightGray, fontSize = 12.sp)
+                            Text("Быстро", color = Color.LightGray, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.height(32.dp))
+                        MainButton("СОХРАНИТЬ И НАЗАД", NEON) { screen = Screen.MENU }
+                    }
+                }
+
+                Screen.GAME -> {
+                    Column(
+                        Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = {
+                                running = false
+                                screen = Screen.MENU
+                            }) { Text("← Меню", color = NEON) }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(mode.title, color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("Очки: $score", color = NEON, fontSize = 18.sp)
+                            }
+                            TextButton(onClick = { paused = !paused }) {
+                                Text(if (paused) "▶" else "Ⅱ", color = NEON, fontSize = 22.sp)
+                            }
+                        }
+
+                        if (mode == Mode.TIMED || mode == Mode.CHALLENGE) {
+                            Text("Время: $seconds сек.", color = if (seconds <= 10) RED else Color.White)
+                        } else if (mode == Mode.CHALLENGE) {
+                            Text("Цель: 100 очков", color = PURPLE)
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+
+                        Canvas(
+                            Modifier.fillMaxWidth().aspectRatio(20f / 24f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF0D1424))
+                                .then(
+                                    if (control == "swipe" && !gameOver && !paused) {
+                                        Modifier.pointerInput(Unit) {
+                                            var dx = 0f
+                                            var dy = 0f
+                                            detectDragGestures(
+                                                onDragEnd = {
+                                                    if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                                                        if (dx > 0) changeDirection(Direction.RIGHT)
+                                                        else changeDirection(Direction.LEFT)
+                                                    } else {
+                                                        if (dy > 0) changeDirection(Direction.DOWN)
+                                                        else changeDirection(Direction.UP)
+                                                    }
+                                                    dx = 0f
+                                                    dy = 0f
+                                                }
+                                            ) { change, drag ->
+                                                dx += drag.x
+                                                dy += drag.y
+                                                change.consume()
+                                            }
+                                        }
+                                    } else Modifier
+                                )
+                        ) {
+                            val cw = size.width / cols
+                            val ch = size.height / rows
+
+                            // Сетка
+                            for (x in 0..cols) {
+                                drawLine(Color(0xFF18263A), Offset(x * cw, 0f), Offset(x * cw, size.height), 1f)
+                            }
+                            for (y in 0..rows) {
+                                drawLine(Color(0xFF18263A), Offset(0f, y * ch), Offset(size.width, y * ch), 1f)
+                            }
+
+                            // Неоновые границы
+                            drawRoundRect(
+                                color = NEON,
+                                topLeft = Offset(2f, 2f),
+                                size = Size(size.width - 4f, size.height - 4f),
+                                cornerRadius = CornerRadius(8f),
+                                style = Stroke(width = 5f)
+                            )
+
+                            obstacles.forEach {
+                                drawRoundRect(
+                                    Color(0xFFFF3864),
+                                    Offset(it.x * cw + 2f, it.y * ch + 2f),
+                                    Size(cw - 4f, ch - 4f),
+                                    CornerRadius(5f)
                                 )
                             }
 
                             drawCircle(
-                                Color(0xFFFF526B),
-                                cell * 0.38f,
-                                Offset(
-                                    ox + (food.x + 0.5f) * cell,
-                                    oy + (food.y + 0.5f) * cell
-                                )
+                                color = RED,
+                                radius = cw * 0.38f,
+                                center = Offset((food.x + 0.5f) * cw, (food.y + 0.5f) * ch)
                             )
 
-                            snake.reversed().forEachIndexed { index, part ->
-                                val color = if (index == snake.size - 1)
-                                    Color(0xFF8BFFC3) else Green
-
+                            snake.forEachIndexed { index, cell ->
                                 drawRoundRect(
-                                    color,
-                                    Offset(
-                                        ox + part.x * cell + 1,
-                                        oy + part.y * cell + 1
-                                    ),
-                                    androidx.compose.ui.geometry.Size(
-                                        cell - 2, cell - 2
-                                    ),
-                                    androidx.compose.ui.geometry.CornerRadius(cell * 0.25f)
+                                    color = if (index == 0) Color.White else GREEN,
+                                    topLeft = Offset(cell.x * cw + 1.5f, cell.y * ch + 1.5f),
+                                    size = Size(cw - 3f, ch - 3f),
+                                    cornerRadius = CornerRadius(5f)
                                 )
                             }
                         }
+
+                        Spacer(Modifier.height(8.dp))
 
                         if (paused || gameOver) {
-                            Column(
-                                Modifier.align(Alignment.Center)
-                                    .background(Color(0xEE101B2D),
-                                        RoundedCornerShape(20.dp))
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    if (gameOver) "ИГРА ОКОНЧЕНА" else "ПАУЗА",
-                                    color = Green, fontSize = 22.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text("Очки: $score", color = Color.White)
-                                GameButton(
-                                    if (gameOver) "ЕЩЁ РАЗ" else "ПРОДОЛЖИТЬ"
-                                ) {
-                                    if (gameOver) startGame()
-                                    else paused = false
-                                }
-                                GameButton("В МЕНЮ") {
-                                    running = false
+                            Text(
+                                if (gameOver) {
+                                    if (won) "ПОБЕДА!" else "ИГРА ОКОНЧЕНА"
+                                } else "ПАУЗА",
+                                color = if (won) NEON else RED,
+                                fontSize = 23.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (gameOver) {
+                                Text("Твой результат: $score", color = Color.White)
+                                MainButton("ЕЩЁ РАЗ", NEON) { startGame(mode) }
+                                MainButton("В МЕНЮ", PURPLE) {
                                     screen = Screen.MENU
+                                    running = false
                                 }
+                            } else {
+                                MainButton("ПРОДОЛЖИТЬ", NEON) { paused = false }
                             }
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    DirectionPad(
-                        onDirection = { turn(it) }
-                    )
-
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        GameButton("ПАУЗА") {
-                            if (!gameOver) paused = !paused
-                        }
-                        GameButton("ВЫХОД") {
-                            running = false
-                            screen = Screen.MENU
+                        } else if (control == "buttons") {
+                            Spacer(Modifier.height(3.dp))
+                            DirectionPad(
+                                onUp = { changeDirection(Direction.UP) },
+                                onDown = { changeDirection(Direction.DOWN) },
+                                onLeft = { changeDirection(Direction.LEFT) },
+                                onRight = { changeDirection(Direction.RIGHT) }
+                            )
+                        } else {
+                            Text("Смахивай пальцем по полю, чтобы управлять", color = Color.LightGray, fontSize = 12.sp)
                         }
                     }
                 }
@@ -400,48 +484,43 @@ fun SnakeApp() {
 }
 
 @Composable
-fun GameButton(text: String, onClick: () -> Unit) {
+private fun MainButton(text: String, color: Color, onClick: () -> Unit) {
     Button(
         onClick = onClick,
-        modifier = Modifier
-            .padding(vertical = 5.dp)
-            .fillMaxWidth(),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = Panel,
-            contentColor = Green
-        ),
-        shape = RoundedCornerShape(14.dp)
-    ) {
-        Text(text, fontWeight = FontWeight.Bold,
-            fontSize = 14.sp, modifier = Modifier.padding(5.dp))
-    }
-}
-
-@Composable
-fun DirectionPad(onDirection: (Direction) -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        DirectionButton("▲") { onDirection(Direction.UP) }
-        Row {
-            DirectionButton("◀") { onDirection(Direction.LEFT) }
-            Spacer(Modifier.width(45.dp))
-            DirectionButton("▶") { onDirection(Direction.RIGHT) }
-        }
-        DirectionButton("▼") { onDirection(Direction.DOWN) }
-    }
-}
-
-@Composable
-fun DirectionButton(text: String, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        modifier = Modifier.padding(3.dp).size(55.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = Panel,
-            contentColor = Green
-        ),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).height(53.dp),
         shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = BG)
+    ) {
+        Text(text, fontWeight = FontWeight.Black, fontSize = 16.sp)
+    }
+}
+
+@Composable
+private fun DirectionPad(
+    onUp: () -> Unit,
+    onDown: () -> Unit,
+    onLeft: () -> Unit,
+    onRight: () -> Unit
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        DirectionButton("▲", onUp)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DirectionButton("◀", onLeft)
+            DirectionButton("▼", onDown)
+            DirectionButton("▶", onRight)
+        }
+    }
+}
+
+@Composable
+private fun DirectionButton(label: String, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier.size(62.dp).padding(3.dp),
+        shape = RoundedCornerShape(13.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = PANEL, contentColor = NEON),
         contentPadding = PaddingValues(0.dp)
     ) {
-        Text(text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(label, fontSize = 23.sp, fontWeight = FontWeight.Bold)
     }
 }
